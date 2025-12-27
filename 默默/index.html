@@ -1,0 +1,1021 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <!-- 核心适配：viewport-fit=cover 适配刘海屏/灵动岛 -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    
+    <!-- iOS PWA 专属设置 -->
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Momo Note">
+    
+    <title>Momo Note</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Babel Standalone (用于在浏览器中编译 JSX/TS) -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+        /* 全局样式 */
+        body { 
+            overscroll-behavior-y: none; 
+            transition: background-color 0.3s ease; 
+            -webkit-touch-callout: none; 
+            -webkit-user-select: none; 
+            user-select: none;
+            margin: 0;
+            padding: 0;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        }
+        input, textarea { -webkit-user-select: text; user-select: text; }
+        * { -webkit-tap-highlight-color: transparent; }
+        
+        /* 隐藏滚动条但保留功能 */
+        .hide-scrollbar::-webkit-scrollbar { display: none; }
+        .hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+        .custom-scrollbar { -webkit-overflow-scrolling: touch; }
+        
+        /* 动画定义 */
+        @keyframes slide-up { from { transform: translateY(100%); } to { transform: translateY(0); } }
+        .animate-slide-up { animation: slide-up 0.3s ease-out forwards; }
+        
+        @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+        .animate-fade-in { animation: fade-in 0.2s ease-out forwards; }
+
+        @keyframes shake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-5px); } 75% { transform: translateX(5px); } }
+        .animate-shake { animation: shake 0.2s ease-in-out 3; }
+    </style>
+
+    <!-- 定义模块映射，让浏览器知道去哪里加载 React 和 Lucide -->
+    <script type="importmap">
+    {
+      "imports": {
+        "react": "https://esm.sh/react@18.2.0",
+        "react-dom/client": "https://esm.sh/react-dom@18.2.0/client",
+        "lucide-react": "https://esm.sh/lucide-react@0.292.0"
+      }
+    }
+    </script>
+</head>
+<body>
+    <div id="root"></div>
+
+    <!-- 主程序代码 -->
+    <script type="text/babel" data-type="module" data-presets="react,typescript">
+        import React, { useState, useEffect, useRef, useMemo } from 'react';
+        import { createRoot } from 'react-dom/client';
+        import { 
+          Camera, Plus, X, Heart, Trash2, Image as ImageIcon, ArrowLeft, Edit3, 
+          Send, Search as SearchIcon, Lock, Download, Upload, Shuffle, Palette, 
+          Layers, Volume2, Folder, Menu, ChevronRight 
+        } from 'lucide-react';
+
+        // --- Constants & Helpers ---
+        const THEMES = {
+            beige: { name: '暖米', bg: '#FAFAF9', text: '#57534E', sub: '#A8A29E', card: '#FFFFFF', accent: '#44403C', border: '#E7E5E4', input: '#F5F5F4' },
+            dark:  { name: '静夜', bg: '#1C1917', text: '#E7E5E4', sub: '#A8A29E', card: '#292524', accent: '#D6D3D1', border: '#44403C', input: '#292524' },
+            pink:  { name: '樱花', bg: '#FFF1F2', text: '#881337', sub: '#FB7185', card: '#FFFFFF', accent: '#BE123C', border: '#FECDD3', input: '#FFE4E6' },
+            green: { name: '抹茶', bg: '#F0FDF4', text: '#14532D', sub: '#86EFAC', card: '#FFFFFF', accent: '#15803D', border: '#BBF7D0', input: '#DCFCE7' },
+        };
+
+        const MOODS = ['☀️', '☁️', '🌧️', '🌙', '☕️', '🍀', '✨', '🥀', '🥂', '🧸'];
+
+        const compressImage = (file, maxWidth = 800, quality = 0.7) => {
+            return new Promise((resolve) => {
+                const reader = new FileReader();
+                reader.readAsDataURL(file);
+                reader.onload = (event) => {
+                    const img = new Image();
+                    img.src = event.target?.result;
+                    img.onload = () => {
+                        const canvas = document.createElement('canvas');
+                        const scaleSize = maxWidth / img.width;
+                        if (scaleSize >= 1) { resolve(event.target?.result); return; }
+                        canvas.width = maxWidth;
+                        canvas.height = img.height * scaleSize;
+                        const ctx = canvas.getContext('2d');
+                        ctx?.drawImage(img, 0, 0, canvas.width, canvas.height);
+                        resolve(canvas.toDataURL('image/jpeg', quality));
+                    };
+                };
+            });
+        };
+
+        const hideScrollStyle = { msOverflowStyle: 'none', scrollbarWidth: 'none' };
+
+        // --- App Component ---
+        function App() {
+            const [posts, setPosts] = useState([]);
+            const [user, setUser] = useState({ name: "Momo", bio: "记录生活，记录美好", avatar: null, bgImage: null, pinCode: null, theme: 'beige', soundEnabled: true });
+            const [folders, setFolders] = useState([{ id: 'default', name: '默认' }]);
+            const [activeFolderId, setActiveFolderId] = useState('all');
+            
+            const [isLocked, setIsLocked] = useState(false);
+            const [currentView, setCurrentView] = useState('home'); 
+            const [searchQuery, setSearchQuery] = useState('');
+            const [isModalOpen, setIsModalOpen] = useState(false);
+            const [editingId, setEditingId] = useState(null);
+            const [selectedPost, setSelectedPost] = useState(null);
+            const [newPostText, setNewPostText] = useState('');
+            const [newPostImages, setNewPostImages] = useState([]); 
+            const [newPostMood, setNewPostMood] = useState(MOODS[0]);
+            const [newPostFolderId, setNewPostFolderId] = useState('default');
+            
+            const [commentText, setCommentText] = useState('');
+            const [pinInput, setPinInput] = useState('');
+            const [shakeLock, setShakeLock] = useState(false);
+            const [errorMsg, setErrorMsg] = useState('');
+            const [dialogConfig, setDialogConfig] = useState(null);
+            const [confirmConfig, setConfirmConfig] = useState(null);
+
+            const fileInputRef = useRef(null);
+            const avatarInputRef = useRef(null);
+            const bgInputRef = useRef(null);
+            const importInputRef = useRef(null);
+
+            // Audio Refs
+            const audioCtxRef = useRef(null);
+
+            const theme = THEMES[user.theme] || THEMES.beige;
+
+            useEffect(() => {
+                document.body.style.backgroundColor = theme.bg;
+                document.body.style.color = theme.text;
+            }, [theme]);
+
+            useEffect(() => {
+                try {
+                    const savedUser = localStorage.getItem('momo_user');
+                    if (savedUser) {
+                        const parsedUser = JSON.parse(savedUser);
+                        if (!parsedUser.theme) parsedUser.theme = 'beige';
+                        setUser(parsedUser);
+                        if (parsedUser.pinCode) setIsLocked(true);
+                    }
+                    const savedFolders = localStorage.getItem('momo_folders');
+                    if (savedFolders) setFolders(JSON.parse(savedFolders));
+                    
+                    const savedPosts = localStorage.getItem('momo_posts');
+                    if (savedPosts) {
+                        const parsed = JSON.parse(savedPosts);
+                        setPosts(Array.isArray(parsed) ? parsed.map((p) => ({
+                            ...p,
+                            comments: Array.isArray(p.comments) ? p.comments : [],
+                            mood: p.mood || '',
+                            folderId: p.folderId || 'default',
+                            images: Array.isArray(p.images) ? p.images : (p.image ? [p.image] : [])
+                        })) : []);
+                    } else {
+                        setPosts([{
+                            id: Date.now(),
+                            text: "欢迎来到 Momo Note #新开始 \n这里可以记录多张图片和心情。\n试着给这条笔记点个赞吧！",
+                            images: ["https://images.unsplash.com/photo-1522202176988-66273c2fd55f?q=80&w=1000&auto=format&fit=crop"], 
+                            mood: '☀️',
+                            folderId: 'default',
+                            date: new Date().toLocaleDateString('zh-CN'),
+                            likes: 1,
+                            liked: false,
+                            comments: []
+                        }]);
+                    }
+                } catch (e) { console.error(e); }
+            }, []);
+
+            useEffect(() => {
+                if (posts.length > 0) {
+                    try { localStorage.setItem('momo_posts', JSON.stringify(posts)); } 
+                    catch (e) { if (e.name === 'QuotaExceededError') setErrorMsg('⚠️ 存储空间不足'); }
+                }
+            }, [posts]);
+
+            useEffect(() => {
+                try { localStorage.setItem('momo_user', JSON.stringify(user)); } catch(e){}
+            }, [user]);
+
+            useEffect(() => {
+                try { localStorage.setItem('momo_folders', JSON.stringify(folders)); } catch(e){}
+            }, [folders]);
+
+            const initAudio = () => {
+                if (!audioCtxRef.current) {
+                    audioCtxRef.current = new (window.AudioContext || window.webkitAudioContext)();
+                }
+                if (audioCtxRef.current.state === 'suspended') {
+                    audioCtxRef.current.resume();
+                }
+            };
+
+            const playClick = () => {
+                if (!user.soundEnabled) return;
+                initAudio();
+                const ctx = audioCtxRef.current;
+                const t = ctx.currentTime;
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.frequency.setValueAtTime(400, t);
+                osc.frequency.exponentialRampToValueAtTime(150, t + 0.05); 
+                gain.gain.setValueAtTime(0.05, t);
+                gain.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
+                osc.start(t);
+                osc.stop(t + 0.1);
+            };
+
+            const filteredPosts = useMemo(() => {
+                if (!searchQuery) return posts;
+                const lowerQuery = searchQuery.toLowerCase();
+                return posts.filter(post => 
+                    (post.text && post.text.toLowerCase().includes(lowerQuery)) ||
+                    (post.mood && post.mood.includes(lowerQuery))
+                );
+            }, [posts, searchQuery]);
+
+            const stats = useMemo(() => {
+                const totalPosts = posts.length;
+                const tagCounts = {};
+                posts.forEach(p => {
+                    const tags = p.text ? p.text.match(/#[\w\u4e00-\u9fa5]+/g) : null;
+                    if (tags) tags.forEach((t) => tagCounts[t] = (tagCounts[t] || 0) + 1);
+                });
+                const sortedTags = Object.entries(tagCounts).sort((a,b) => b[1] - a[1]);
+                const topTag = sortedTags.length > 0 ? sortedTags[0] : null;
+                return { total: totalPosts, favTag: topTag ? topTag[0] : '-' };
+            }, [posts]);
+
+            const handleRandomFlashback = () => {
+                if (posts.length === 0) return;
+                const randomPost = posts[Math.floor(Math.random() * posts.length)];
+                setSelectedPost(randomPost);
+                setCurrentView('detail');
+            };
+
+            const handleUnlock = () => {
+                if (pinInput === user.pinCode) {
+                    setIsLocked(false);
+                    setPinInput('');
+                } else {
+                    setShakeLock(true);
+                    setTimeout(() => setShakeLock(false), 500);
+                    setPinInput('');
+                }
+            };
+
+            const switchTheme = () => {
+                playClick();
+                const keys = Object.keys(THEMES);
+                const currentIndex = keys.indexOf(user.theme);
+                const nextTheme = keys[(currentIndex + 1) % keys.length];
+                setUser((prev) => ({ ...prev, theme: nextTheme }));
+            };
+
+            const handleExportData = () => {
+                playClick();
+                const data = { user, posts, folders };
+                const blob = new Blob([JSON.stringify(data)], { type: "application/json" });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `momo_backup_${new Date().toISOString().slice(0,10)}.json`;
+                a.click();
+                URL.revokeObjectURL(url);
+            };
+
+            const handleImportData = (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = (event) => {
+                    try {
+                        const data = JSON.parse(event.target?.result);
+                        if (data.posts && Array.isArray(data.posts)) {
+                            setConfirmConfig({
+                                message: "恢复将覆盖当前数据，确定吗？",
+                                onConfirm: () => {
+                                    setPosts(data.posts);
+                                    if (data.user) setUser(data.user);
+                                    if (data.folders) setFolders(data.folders);
+                                    setErrorMsg('✅ 数据恢复成功！');
+                                    setTimeout(() => setErrorMsg(''), 2000);
+                                }
+                            });
+                        } else { setErrorMsg("⚠️ 无效的备份文件"); setTimeout(() => setErrorMsg(''), 2000); }
+                    } catch (err) { setErrorMsg("⚠️ 文件解析失败"); setTimeout(() => setErrorMsg(''), 2000); }
+                };
+                reader.readAsText(file);
+                e.target.value = '';
+            };
+
+            const handleImageUpload = async (e) => {
+                const files = Array.from(e.target.files);
+                if (files.length === 0) return;
+                if (newPostImages.length + files.length > 9) {
+                    alert("一次最多只能上传 9 张图片哦");
+                    return;
+                }
+                const processed = [];
+                for (const file of files) {
+                    const dataUrl = await compressImage(file);
+                    processed.push(dataUrl);
+                }
+                setNewPostImages(prev => [...prev, ...processed]);
+                e.target.value = '';
+            };
+
+            const removeImage = (index) => {
+                playClick();
+                setNewPostImages(prev => prev.filter((_, i) => i !== index));
+            };
+
+            const handleSubmitPost = () => {
+                if (!newPostText.trim() && newPostImages.length === 0) return;
+                let currentPostDate = new Date().toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' });
+                if (editingId) {
+                    const existingPost = posts.find(p => p.id === editingId);
+                    if (existingPost) currentPostDate = existingPost.date;
+                }
+                const newPostData = {
+                    text: newPostText,
+                    images: newPostImages,
+                    mood: newPostMood,
+                    folderId: newPostFolderId,
+                    date: currentPostDate,
+                };
+                if (editingId) {
+                    const updatedPosts = posts.map(post => post.id === editingId ? { ...post, ...newPostData } : post);
+                    setPosts(updatedPosts);
+                    if (selectedPost && selectedPost.id === editingId) {
+                        const updatedSelection = updatedPosts.find(p => p.id === editingId);
+                        if (updatedSelection) setSelectedPost(updatedSelection);
+                    }
+                } else {
+                    setPosts(prev => [{ id: Date.now(), ...newPostData, likes: 0, liked: false, comments: [] }, ...prev]);
+                }
+                playClick();
+                closeEditModal();
+            };
+
+            const openEditModal = (post = null) => {
+                playClick();
+                if (post) {
+                    setEditingId(post.id);
+                    setNewPostText(post.text);
+                    const imgs = Array.isArray(post.images) ? post.images : (post.image ? [post.image] : []);
+                    setNewPostImages(imgs);
+                    setNewPostMood(post.mood || MOODS[0]);
+                    setNewPostFolderId(post.folderId || 'default');
+                } else {
+                    setEditingId(null);
+                    setNewPostText('');
+                    setNewPostImages([]);
+                    setNewPostMood(MOODS[0]);
+                    setNewPostFolderId(activeFolderId === 'all' ? 'default' : activeFolderId);
+                }
+                setIsModalOpen(true);
+            };
+
+            const closeEditModal = () => {
+                playClick();
+                setIsModalOpen(false);
+                setEditingId(null);
+                setNewPostText('');
+                setNewPostImages([]);
+            };
+
+            const InputDialog = () => {
+                if (!dialogConfig) return null;
+                const [val1, setVal1] = useState(dialogConfig.type === 'profile' ? user.name : '');
+                const [val2, setVal2] = useState(dialogConfig.type === 'profile' ? user.bio : '');
+
+                const handleConfirm = () => {
+                    if (dialogConfig.type === 'profile') {
+                        if (val1 || val2) setUser({...user, name: val1 || user.name, bio: val2 || user.bio});
+                    } else if (dialogConfig.type === 'pin') {
+                        if (val1 === "") {
+                            setUser({...user, pinCode: null});
+                            alert("密码保护已取消");
+                        } else if (/^\d{4}$/.test(val1)) {
+                            setUser({...user, pinCode: val1});
+                            alert("密码设置成功！");
+                        } else {
+                            alert("格式错误，请输入 4 位数字");
+                            return; 
+                        }
+                    } else if (dialogConfig.type === 'folder') {
+                        if (val1 && val1.trim()) {
+                            setFolders([...folders, { id: Date.now().toString(), name: val1.trim() }]);
+                        }
+                    }
+                    playClick();
+                    setDialogConfig(null);
+                };
+
+                return (
+                    <div className="fixed inset-0 z-[70] flex items-center justify-center p-6 animate-fade-in">
+                        <div className="absolute inset-0 bg-black/30 backdrop-blur-sm" onClick={() => setDialogConfig(null)}></div>
+                        <div className="relative w-full max-w-xs p-6 rounded-2xl shadow-xl transform transition-all scale-100" style={{backgroundColor: theme.card}}>
+                            <h3 className="text-lg font-bold mb-4 text-center" style={{color: theme.text}}>{dialogConfig.title}</h3>
+                            {dialogConfig.type === 'profile' && (
+                                <div className="space-y-3">
+                                    <input autoFocus type="text" value={val1} onChange={e => setVal1(e.target.value)} placeholder="昵称" className="w-full p-2 rounded-lg outline-none border" style={{backgroundColor: theme.input, borderColor: theme.border, color: theme.text}} />
+                                    <input type="text" value={val2} onChange={e => setVal2(e.target.value)} placeholder="签名" className="w-full p-2 rounded-lg outline-none border" style={{backgroundColor: theme.input, borderColor: theme.border, color: theme.text}} />
+                                </div>
+                            )}
+                            {dialogConfig.type === 'pin' && (
+                                <input autoFocus type="tel" maxLength={4} value={val1} onChange={e => setVal1(e.target.value)} placeholder="4位数字密码" className="w-full p-2 rounded-lg outline-none border text-center tracking-[0.5em] font-bold text-xl" style={{backgroundColor: theme.input, borderColor: theme.border, color: theme.text}} />
+                            )}
+                            {dialogConfig.type === 'folder' && (
+                                <input autoFocus type="text" value={val1} onChange={e => setVal1(e.target.value)} placeholder="文件夹名称" className="w-full p-2 rounded-lg outline-none border" style={{backgroundColor: theme.input, borderColor: theme.border, color: theme.text}} />
+                            )}
+                            <div className="flex gap-3 mt-6">
+                                <button onClick={() => setDialogConfig(null)} className="flex-1 py-2 rounded-xl text-sm font-medium" style={{backgroundColor: theme.input, color: theme.sub}}>取消</button>
+                                <button onClick={handleConfirm} className="flex-1 py-2 rounded-xl text-sm font-medium" style={{backgroundColor: theme.accent, color: theme.bg}}>确定</button>
+                            </div>
+                        </div>
+                    </div>
+                );
+            };
+
+            const ConfirmDialog = () => {
+                if (!confirmConfig) return null;
+                return (
+                    <div className="fixed inset-0 z-[80] flex items-center justify-center p-6 animate-fade-in">
+                        <div className="absolute inset-0 bg-black/30 backdrop-blur-sm" onClick={() => { playClick(); setConfirmConfig(null); }}></div>
+                        <div className="relative w-full max-w-xs p-6 rounded-2xl shadow-xl transform transition-all scale-100" style={{backgroundColor: theme.card}}>
+                            <h3 className="text-lg font-bold mb-2 text-center" style={{color: theme.text}}>提示</h3>
+                            <p className="text-sm text-center mb-6 opacity-80" style={{color: theme.text}}>{confirmConfig.message}</p>
+                            <div className="flex gap-3">
+                                <button onClick={() => { playClick(); setConfirmConfig(null); }} className="flex-1 py-2 rounded-xl text-sm font-medium" style={{backgroundColor: theme.input, color: theme.sub}}>取消</button>
+                                <button onClick={() => { playClick(); confirmConfig.onConfirm(); setConfirmConfig(null); }} className="flex-1 py-2 rounded-xl text-sm font-medium" style={{backgroundColor: theme.accent, color: theme.bg}}>确定</button>
+                            </div>
+                        </div>
+                    </div>
+                );
+            };
+
+            if (isLocked) {
+                return (
+                    <div className="fixed inset-0 z-[100] flex flex-col items-center justify-center p-6 animate-fade-in select-none" style={{backgroundColor: theme.bg, color: theme.text}}>
+                        <div className="flex flex-col items-center justify-center w-full max-w-sm">
+                            <div className="w-16 h-16 rounded-full flex items-center justify-center mb-6 shadow-inner" style={{backgroundColor: theme.border}}>
+                                <Lock size={32} />
+                            </div>
+                            <h2 className="text-xl font-bold mb-10">输入密码解锁</h2>
+                            <div className={`flex gap-6 mb-12 ${shakeLock ? 'animate-shake' : ''}`}>
+                                {[0, 1, 2, 3].map(i => (
+                                    <div key={i} className="w-4 h-4 rounded-full border-2" 
+                                        style={{ borderColor: theme.text, backgroundColor: pinInput.length > i ? theme.text : 'transparent'}}></div>
+                                ))}
+                            </div>
+                            <div className="grid grid-cols-3 gap-x-8 gap-y-6 justify-items-center mb-10">
+                                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 0].map(num => (
+                                    <button key={num} onClick={() => { setPinInput(p => (p.length < 4 ? p + num.toString() : p)); playClick(); }} 
+                                        className={`w-16 h-16 rounded-full shadow-sm text-2xl font-medium flex items-center justify-center ${num===0?'col-start-2':''}`}
+                                        style={{backgroundColor: theme.card, color: theme.text}}>{num}</button>
+                                ))}
+                                 <button onClick={() => { setPinInput(p => p.slice(0, -1)); playClick(); }} className="w-16 h-16 rounded-full flex items-center justify-center">
+                                    <X size={28} style={{color: theme.sub}} />
+                                </button>
+                            </div>
+                            <button onClick={handleUnlock} className="px-12 py-3 rounded-full text-base font-bold shadow-lg" 
+                                style={{backgroundColor: theme.accent, color: theme.bg, opacity: pinInput.length === 4 ? 1 : 0.5}}>解锁</button>
+                        </div>
+                    </div>
+                );
+            }
+
+            const renderHome = () => (
+                <div className="h-screen overflow-y-auto hide-scrollbar animate-fade-in" style={{backgroundColor: theme.bg, ...hideScrollStyle}}>
+                    <header className="fixed top-0 left-0 right-0 backdrop-blur-md z-10 px-4 flex flex-col justify-end max-w-2xl mx-auto w-full"
+                        style={{ paddingTop: 'max(20px, env(safe-area-inset-top))', paddingBottom: '12px', minHeight: '100px', backgroundColor: `${theme.bg}E6` }}>
+                        <div className="flex justify-between items-center mb-3">
+                            <div onClick={() => {playClick(); setCurrentView('home'); setSearchQuery(''); setSelectedPost(null);}}>
+                                <h1 className="text-xl font-bold tracking-wider" style={{color: theme.accent}}>Momo.</h1>
+                            </div>
+                            <div onClick={() => {playClick(); setCurrentView('profile'); setSelectedPost(null);}} className="cursor-pointer">
+                                <div className="w-9 h-9 rounded-full overflow-hidden flex items-center justify-center shadow-inner border" style={{borderColor: theme.card, backgroundColor: theme.border}}>
+                                    {user.avatar ? <img src={user.avatar} className="w-full h-full object-cover" /> : <div className="w-full h-full opacity-20 bg-current"/>}
+                                </div>
+                            </div>
+                        </div>
+                        <div className="relative">
+                            <input type="text" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="搜索回忆 / #标签" 
+                                className="w-full rounded-full pl-9 pr-4 py-2 text-sm outline-none transition-colors"
+                                style={{backgroundColor: theme.input, color: theme.text}}
+                            />
+                            <SearchIcon size={16} className="absolute left-3 top-2.5 opacity-50" style={{color: theme.text}} />
+                        </div>
+                    </header>
+
+                    <main className="px-4 max-w-2xl mx-auto pb-24" style={{paddingTop: 'calc(130px + env(safe-area-inset-top))'}}>
+                        {filteredPosts.length === 0 ? (
+                            <div className="flex flex-col items-center justify-center h-[50vh] opacity-50" style={{color: theme.sub}}>
+                                <div className="p-6 rounded-full shadow-sm mb-4" style={{backgroundColor: theme.card}}><Camera size={32} /></div>
+                                <p>{searchQuery ? "没有找到相关内容" : "去记录第一笔美好吧"}</p>
+                            </div>
+                        ) : (
+                            <div className="columns-2 gap-3 space-y-3">
+                                {filteredPosts.map(post => {
+                                    const images = Array.isArray(post.images) ? post.images : (post.image ? [post.image] : []);
+                                    // For single image, show full aspect ratio. For multiple, use square/fixed.
+                                    const imgContainerClass = images.length === 1 
+                                        ? "w-full relative overflow-hidden" 
+                                        : "w-full aspect-[4/5] relative overflow-hidden";
+                                    
+                                    return (
+                                    <div key={post.id} onClick={() => { playClick(); setSelectedPost(post); setCurrentView('detail'); }}
+                                        className="break-inside-avoid rounded-xl shadow-[0_2px_8px_-3px_rgba(0,0,0,0.05)] overflow-hidden hover:shadow-md transition-all duration-300 mb-3 group relative cursor-pointer"
+                                        style={{backgroundColor: theme.card}}>
+                                        {images.length > 0 && (
+                                            <div className={imgContainerClass}>
+                                                <div className="flex overflow-x-auto snap-x snap-mandatory h-full w-full hide-scrollbar" onClick={(e) => e.stopPropagation()} style={hideScrollStyle}>
+                                                    {images.map((img, idx) => (
+                                                        <img key={idx} src={img} className={`w-full ${images.length === 1 ? 'h-auto' : 'h-full object-cover'} flex-shrink-0 snap-center`} 
+                                                            onClick={() => { playClick(); setSelectedPost(post); setCurrentView('detail'); }}/>
+                                                    ))}
+                                                </div>
+                                                {images.length > 1 && (
+                                                    <div className="absolute bottom-2 right-2 bg-black/50 text-white text-[10px] px-2 py-0.5 rounded-full backdrop-blur-sm flex items-center gap-1 pointer-events-none">
+                                                        <Layers size={10} /> {images.length}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        )}
+                                        <div className="p-3">
+                                            {post.mood && <span className="text-lg mb-1 block">{post.mood}</span>}
+                                            {post.text && <p className="text-[14px] leading-relaxed line-clamp-4 font-medium break-words" style={{color: theme.text}}>
+                                                {post.text.split(/(#[\w\u4e00-\u9fa5]+)/g).map((part, i) => part.startsWith('#') ? <span key={i} style={{color: theme.sub, fontWeight: 'bold'}}>{part}</span> : part)}
+                                            </p>}
+                                            <div className="flex items-center justify-between mt-3 pt-1">
+                                                <span className="text-[10px]" style={{color: theme.sub}}>{post.date}</span>
+                                                <div className="flex items-center gap-1 p-1 -m-1">
+                                                    <Heart size={14} fill={post.liked ? theme.accent : "none"} style={{color: post.liked ? theme.accent : theme.border}} />
+                                                    <span className="text-[10px]" style={{color: post.liked ? theme.accent : theme.border}}>{post.likes || ''}</span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                )})}
+                            </div>
+                        )}
+                    </main>
+                    
+                    <div className="fixed left-0 right-0 flex justify-center items-end gap-4 z-20 pointer-events-none" style={{ bottom: 'max(2rem, env(safe-area-inset-bottom))' }}>
+                        {posts.length > 5 && (
+                            <button onClick={handleRandomFlashback} className="pointer-events-auto w-10 h-10 rounded-full shadow-lg flex items-center justify-center hover:scale-105 transition-all mb-2"
+                                style={{backgroundColor: theme.card, color: theme.text}}>
+                                <Shuffle size={18} />
+                            </button>
+                        )}
+                        <button onClick={() => openEditModal()} className="pointer-events-auto w-14 h-14 rounded-full shadow-xl flex items-center justify-center hover:scale-105 active:scale-95 transition-all duration-300"
+                            style={{backgroundColor: theme.accent, color: theme.bg}}>
+                            <Plus size={28} />
+                        </button>
+                    </div>
+                </div>
+            );
+
+            const renderSettings = () => (
+                <div className="fixed inset-0 z-50 flex flex-col animate-slide-up" style={{backgroundColor: theme.bg}}>
+                     <div className="flex justify-between items-center px-4 py-3 backdrop-blur border-b"
+                            style={{ paddingTop: 'max(20px, env(safe-area-inset-top))', backgroundColor: `${theme.bg}E6`, borderColor: theme.border }}>
+                        <button onClick={() => {playClick(); setCurrentView('profile');}} className="p-2 -ml-2" style={{color: theme.text}}><ArrowLeft size={24}/></button>
+                        <span className="text-base font-bold" style={{color: theme.text}}>设置</span>
+                        <div className="w-8"></div>
+                    </div>
+                    
+                    <div className="flex-1 overflow-y-auto custom-scrollbar p-4" style={hideScrollStyle}>
+                         <div className="rounded-2xl shadow-sm space-y-0 mb-6 overflow-hidden" style={{backgroundColor: theme.card}}>
+                            <div className="flex items-center justify-between p-4 border-b active:bg-black/5 transition-colors" style={{borderColor: theme.input}} onClick={switchTheme}>
+                                <div className="flex items-center gap-3">
+                                    <div className="p-2 rounded-full" style={{backgroundColor: theme.input}}><Palette size={16} style={{color: theme.text}}/></div>
+                                    <span className="text-sm font-medium" style={{color: theme.text}}>主题色</span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                     <span className="text-xs px-2 py-1 rounded-full" style={{backgroundColor: theme.input, color: theme.text}}>{theme.name}</span>
+                                     <ChevronRight size={16} style={{color: theme.sub}}/>
+                                </div>
+                            </div>
+                            <div className="flex items-center justify-between p-4 active:bg-black/5 transition-colors" onClick={() => { playClick(); setDialogConfig({type: 'pin', title: '设置密码锁'}); }}>
+                                <div className="flex items-center gap-3">
+                                    <div className="p-2 rounded-full" style={{backgroundColor: theme.input}}><Lock size={16} style={{color: theme.text}}/></div>
+                                    <span className="text-sm font-medium" style={{color: theme.text}}>密码锁</span>
+                                </div>
+                                 <div className="flex items-center gap-2">
+                                    <span className="text-xs" style={{color: theme.sub}}>{user.pinCode ? '已开启' : '未设置'}</span>
+                                    <ChevronRight size={16} style={{color: theme.sub}}/>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="rounded-2xl shadow-sm space-y-0 mb-6 overflow-hidden" style={{backgroundColor: theme.card}}>
+                            <div className="flex items-center justify-between p-4 border-b active:bg-black/5 transition-colors" style={{borderColor: theme.input}} onClick={handleExportData}>
+                                <div className="flex items-center gap-3">
+                                    <div className="p-2 rounded-full" style={{backgroundColor: theme.input}}><Download size={16} style={{color: theme.text}}/></div>
+                                    <span className="text-sm font-medium" style={{color: theme.text}}>导出备份</span>
+                                </div>
+                                <ChevronRight size={16} style={{color: theme.sub}}/>
+                            </div>
+                            <div className="flex items-center justify-between p-4 active:bg-black/5 transition-colors" onClick={() => { playClick(); importInputRef.current?.click(); }}>
+                                <div className="flex items-center gap-3">
+                                    <div className="p-2 rounded-full" style={{backgroundColor: theme.input}}><Upload size={16} style={{color: theme.text}}/></div>
+                                    <span className="text-sm font-medium" style={{color: theme.text}}>恢复数据</span>
+                                </div>
+                                <ChevronRight size={16} style={{color: theme.sub}}/>
+                            </div>
+                        </div>
+                    </div>
+                     <input type="file" ref={importInputRef} accept=".json" className="hidden" onChange={handleImportData} />
+                </div>
+            );
+
+            const renderProfile = () => {
+                const displayPosts = activeFolderId === 'all' 
+                    ? posts 
+                    : posts.filter(p => (p.folderId || 'default') === activeFolderId);
+                    
+                return (
+                <div className="h-screen overflow-y-auto hide-scrollbar animate-fade-in pb-10" style={{backgroundColor: theme.bg, ...hideScrollStyle}}>
+                    <div className="relative group">
+                            <div className="h-48 w-full relative overflow-hidden">
+                            {user.bgImage ? 
+                                <img src={user.bgImage} className="w-full h-full object-cover" /> : 
+                                <div className="w-full h-full" style={{background: `linear-gradient(to bottom, ${theme.border}, ${theme.bg})`}}></div>
+                            }
+                             <button onClick={() => bgInputRef.current?.click()} className="absolute bottom-4 right-4 p-2 backdrop-blur rounded-full shadow-sm z-10 opacity-0 group-hover:opacity-100 transition-opacity" 
+                                style={{backgroundColor: `${theme.card}80`, color: theme.text}}>
+                                <ImageIcon size={20} />
+                            </button>
+                            <input type="file" ref={bgInputRef} accept="image/*" className="hidden" onChange={async (e) => {
+                                const file = e.target.files[0];
+                                if (file) {
+                                    const compressed = await compressImage(file, 1024, 0.6);
+                                    setUser((prev) => ({ ...prev, bgImage: compressed }));
+                                }
+                            }} />
+                        </div>
+                        
+                        <button onClick={() => {playClick(); setCurrentView('home'); setSelectedPost(null);}} className="absolute top-4 left-4 p-2 backdrop-blur rounded-full shadow-sm z-10" 
+                            style={{backgroundColor: `${theme.card}80`, color: theme.text, marginTop: 'env(safe-area-inset-top)'}}>
+                            <ArrowLeft size={20} />
+                        </button>
+
+                         <button onClick={() => {playClick(); setCurrentView('settings');}} className="absolute top-4 right-4 p-2 backdrop-blur rounded-full shadow-sm z-10" 
+                            style={{backgroundColor: `${theme.card}80`, color: theme.text, marginTop: 'env(safe-area-inset-top)'}}>
+                            <Menu size={20} />
+                        </button>
+
+                        <div className="px-6 -mt-16 relative z-10">
+                            <div className="flex justify-between items-end">
+                                <div className="relative group">
+                                    <div className="w-24 h-24 rounded-full border-4 overflow-hidden shadow-md flex items-center justify-center" style={{borderColor: theme.bg, backgroundColor: theme.card}}>
+                                        {user.avatar ? <img src={user.avatar} className="w-full h-full object-cover" /> : <Camera size={32} style={{color: theme.sub}}/>}
+                                    </div>
+                                    <input type="file" ref={avatarInputRef} accept="image/*" className="hidden" onChange={async (e) => {
+                                        const file = e.target.files[0];
+                                        if (file) {
+                                            const compressed = await compressImage(file, 300, 0.6);
+                                            setUser((prev) => ({ ...prev, avatar: compressed }));
+                                        }
+                                    }} />
+                                    <button onClick={() => avatarInputRef.current?.click()} className="absolute bottom-0 right-0 p-1.5 rounded-full shadow-lg border-2"
+                                        style={{backgroundColor: theme.accent, color: theme.bg, borderColor: theme.bg}}>
+                                        <Edit3 size={12} />
+                                    </button>
+                                </div>
+                                <div className="flex gap-2 mb-4">
+                                        <button onClick={() => { playClick(); setDialogConfig({type: 'profile', title: '编辑资料'}); }} className="px-4 py-1.5 rounded-full border text-xs font-medium" 
+                                        style={{borderColor: theme.border, color: theme.text}}>编辑资料</button>
+                                </div>
+                            </div>
+                            
+                            <div className="mt-4 mb-6">
+                                <h2 className="text-xl font-bold" style={{color: theme.text}}>{user.name}</h2>
+                                <p className="text-sm mt-1" style={{color: theme.sub}}>{user.bio}</p>
+                            </div>
+
+                            <div className="flex justify-between mb-6 px-4">
+                                <div className="text-center">
+                                    <div className="text-lg font-bold" style={{color: theme.accent}}>{stats.total}</div>
+                                    <div className="text-[10px]" style={{color: theme.sub}}>瞬间</div>
+                                </div>
+                                <div className="text-center">
+                                    <div className="text-lg font-bold" style={{color: theme.accent}}>{stats.favTag}</div>
+                                    <div className="text-[10px]" style={{color: theme.sub}}>年度标签</div>
+                                </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 mb-4 overflow-x-auto hide-scrollbar pb-1" style={hideScrollStyle}>
+                                <button onClick={() => { playClick(); setActiveFolderId('all'); }}
+                                    className="px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition-colors flex-shrink-0"
+                                    style={{
+                                        backgroundColor: activeFolderId === 'all' ? theme.accent : theme.card,
+                                        color: activeFolderId === 'all' ? theme.bg : theme.text,
+                                        border: `1px solid ${activeFolderId === 'all' ? theme.accent : theme.border}`
+                                    }}>
+                                    全部
+                                </button>
+                                {folders.map(folder => (
+                                     <button key={folder.id} onClick={() => { playClick(); setActiveFolderId(folder.id); }}
+                                        className="px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition-colors flex-shrink-0"
+                                        style={{
+                                            backgroundColor: activeFolderId === folder.id ? theme.accent : theme.card,
+                                            color: activeFolderId === folder.id ? theme.bg : theme.text,
+                                            border: `1px solid ${activeFolderId === folder.id ? theme.accent : theme.border}`
+                                        }}>
+                                        {folder.name}
+                                    </button>
+                                ))}
+                                <button onClick={() => { playClick(); setDialogConfig({type: 'folder', title: '新建文件夹'}); }}
+                                    className="w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0"
+                                    style={{backgroundColor: theme.input, color: theme.sub}}>
+                                    <Plus size={16}/>
+                                </button>
+                            </div>
+                            
+                            <div className="px-1 max-w-2xl mx-auto">
+                                <div className="columns-2 gap-3 space-y-3">
+                                    {displayPosts.length === 0 ? (
+                                        <div className="col-span-2 text-center py-10 opacity-50 text-xs">这里空空如也</div>
+                                    ) : displayPosts.map(post => {
+                                        const images = Array.isArray(post.images) ? post.images : (post.image ? [post.image] : []);
+                                        return (
+                                        <div key={post.id} onClick={() => { playClick(); setSelectedPost(post); setCurrentView('detail'); }}
+                                            className="break-inside-avoid rounded-xl shadow-sm overflow-hidden mb-3 cursor-pointer"
+                                            style={{backgroundColor: theme.card}}>
+                                            {images.length > 0 && <img src={images[0]} className="w-full h-auto object-cover" />}
+                                            <div className="p-3">
+                                                {post.text && <p className="text-[13px] line-clamp-3" style={{color: theme.text}}>{post.text}</p>}
+                                                <div className="flex items-center justify-between mt-2">
+                                                    <span className="text-[10px]" style={{color: theme.sub}}>{post.date}</span>
+                                                    <div className="flex items-center gap-1">
+                                                        <Heart size={12} fill={post.liked ? theme.accent : "none"} style={{color: post.liked ? theme.accent : theme.border}} />
+                                                        <span className="text-[10px]" style={{color: post.liked ? theme.accent : theme.border}}>{post.likes || ''}</span>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    )})}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                );
+            };
+
+            const renderDetail = () => {
+                if (!selectedPost) return null;
+
+                const handleLike = () => {
+                    playClick();
+                    const updatedPost = { 
+                        ...selectedPost, 
+                        liked: !selectedPost.liked, 
+                        likes: selectedPost.liked ? selectedPost.likes - 1 : selectedPost.likes + 1 
+                    };
+                    setSelectedPost(updatedPost);
+                    setPosts(prev => prev.map(p => p.id === updatedPost.id ? updatedPost : p));
+                };
+
+                const handleAddComment = () => {
+                    if (!commentText.trim()) return;
+                    playClick();
+                    const newComment = {
+                        id: Date.now(),
+                        text: commentText,
+                        user: user.name,
+                        avatar: user.avatar,
+                        date: new Date().toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' })
+                    };
+                    const updatedPost = {
+                        ...selectedPost,
+                        comments: [...(selectedPost.comments || []), newComment]
+                    };
+                    setSelectedPost(updatedPost);
+                    setPosts(prev => prev.map(p => p.id === updatedPost.id ? updatedPost : p));
+                    setCommentText('');
+                };
+
+                const images = Array.isArray(selectedPost.images) ? selectedPost.images : (selectedPost.image ? [selectedPost.image] : []);
+
+                return (
+                    <div className="fixed inset-0 z-40 flex flex-col animate-slide-up" style={{backgroundColor: theme.bg}}>
+                        {/* Immersive Header: Floating buttons */}
+                        <div className="absolute top-0 left-0 right-0 z-50 flex justify-between items-start px-4 pointer-events-none"
+                            style={{ paddingTop: 'max(12px, env(safe-area-inset-top))' }}>
+                            <button onClick={() => { playClick(); setCurrentView('home'); }} 
+                                className="pointer-events-auto p-2 rounded-full backdrop-blur-md shadow-sm transition-transform active:scale-90" 
+                                style={{backgroundColor: `${theme.card}90`, color: theme.text}}>
+                                <ArrowLeft size={24}/>
+                            </button>
+                            <button onClick={() => openEditModal(selectedPost)} 
+                                className="pointer-events-auto p-2 rounded-full backdrop-blur-md shadow-sm transition-transform active:scale-90" 
+                                style={{backgroundColor: `${theme.card}90`, color: theme.text}}>
+                                <Edit3 size={20}/>
+                            </button>
+                        </div>
+
+                        <div className="flex-1 overflow-y-auto custom-scrollbar pb-24" style={hideScrollStyle}>
+                            {images.length > 0 ? (
+                                <div className="w-full relative group">
+                                     <div className="flex overflow-x-auto snap-x snap-mandatory h-auto w-full hide-scrollbar" style={hideScrollStyle}>
+                                        {images.map((img, idx) => (
+                                            <img key={idx} src={img} className="w-full h-auto bg-black/5 snap-center" style={{maxHeight: 'none'}} />
+                                        ))}
+                                    </div>
+                                    {images.length > 1 && (
+                                        <div className="absolute bottom-6 right-4 bg-black/50 text-white text-[10px] px-2 py-1 rounded-full backdrop-blur-sm flex items-center gap-1 pointer-events-none">
+                                            <Layers size={10} /> {images.length}
+                                        </div>
+                                    )}
+                                </div>
+                            ) : (
+                                <div className="w-full h-24"></div> 
+                            )}
+                            
+                            {/* Content Container - No Rounded Corners, No Negative Margin */}
+                            <div className="px-5 pt-6 pb-5 max-w-2xl mx-auto min-h-[50vh] relative z-10" 
+                                style={{backgroundColor: theme.bg}}>
+                                
+                                <div className="flex justify-between items-start mb-6">
+                                    <div className="flex items-center gap-3">
+                                        <div className="w-11 h-11 rounded-full overflow-hidden border" style={{borderColor: theme.border}}>
+                                            {user.avatar ? <img src={user.avatar} className="w-full h-full object-cover" /> : <div className="w-full h-full opacity-20 bg-current"/>}
+                                        </div>
+                                        <div>
+                                            <div className="font-bold text-base" style={{color: theme.text}}>{user.name}</div>
+                                            <div className="text-xs opacity-60" style={{color: theme.text}}>{selectedPost.date}</div>
+                                        </div>
+                                    </div>
+                                     {selectedPost.mood && <span className="text-3xl">{selectedPost.mood}</span>}
+                                </div>
+
+                                <p className="text-[16px] leading-8 whitespace-pre-wrap mb-8 break-words" style={{color: theme.text}}>
+                                     {(selectedPost.text || '').split(/(#[\w\u4e00-\u9fa5]+)/g).map((part, i) => part.startsWith('#') ? <span key={i} style={{color: theme.sub, fontWeight: 'bold'}}>{part}</span> : part)}
+                                </p>
+
+                                <div className="mt-8 border-t pt-8" style={{borderColor: theme.border}}>
+                                    <h3 className="text-xs font-bold mb-6 tracking-widest uppercase opacity-50" style={{color: theme.text}}>评论 ({selectedPost.comments?.length || 0})</h3>
+                                    <div className="space-y-6">
+                                        {selectedPost.comments && selectedPost.comments.map((comment) => (
+                                            <div key={comment.id} className="flex gap-3 animate-fade-in">
+                                                <div className="w-8 h-8 rounded-full overflow-hidden flex-shrink-0 border border-transparent" style={{backgroundColor: theme.input, borderColor: theme.border}}>
+                                                    {comment.avatar ? <img src={comment.avatar} className="w-full h-full object-cover" /> : null}
+                                                </div>
+                                                <div className="flex-1">
+                                                    <div className="flex justify-between items-baseline mb-1">
+                                                        <span className="text-sm font-bold" style={{color: theme.text}}>{comment.user}</span>
+                                                        <span className="text-[10px] opacity-40" style={{color: theme.text}}>{comment.date}</span>
+                                                    </div>
+                                                    <p className="text-sm leading-relaxed opacity-80" style={{color: theme.text}}>{comment.text}</p>
+                                                </div>
+                                            </div>
+                                        ))}
+                                        {(!selectedPost.comments || selectedPost.comments.length === 0) && (
+                                            <div className="text-center py-4 opacity-30 text-xs">
+                                                还没有评论，说点好听的吧~
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Bottom Bar */}
+                        <div className="px-4 py-3 border-t backdrop-blur-xl absolute bottom-0 left-0 right-0 z-50 transition-all" 
+                            style={{backgroundColor: `${theme.bg}D9`, borderColor: theme.border, paddingBottom: 'max(12px, env(safe-area-inset-bottom))'}}>
+                            <div className="flex gap-3 items-center max-w-2xl mx-auto">
+                                <input type="text" value={commentText} onChange={e => setCommentText(e.target.value)} 
+                                    placeholder="写下你的想法..." 
+                                    className="flex-1 px-5 py-3 rounded-full text-sm outline-none transition-all focus:shadow-md"
+                                    style={{backgroundColor: theme.input, color: theme.text}}
+                                    onKeyDown={e => { if (e.key === 'Enter') handleAddComment(); }}
+                                />
+                                 <button onClick={handleLike} className="p-3 rounded-full transition-all active:scale-90 flex items-center justify-center gap-1 hover:bg-black/5"
+                                     style={{color: theme.text}}>
+                                    <Heart size={24} fill={selectedPost.liked ? theme.accent : "none"} style={{color: selectedPost.liked ? theme.accent : theme.text}} />
+                                     {selectedPost.likes > 0 && <span className="text-xs font-bold" style={{color: theme.text}}>{selectedPost.likes}</span>}
+                                </button>
+                                <button onClick={handleAddComment} disabled={!commentText.trim()} 
+                                    className="p-3 rounded-full transition-transform active:scale-90 disabled:opacity-50 disabled:scale-100 shadow-md"
+                                    style={{backgroundColor: theme.accent, color: theme.bg}}>
+                                    <Send size={20} />
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                );
+            };
+
+            return (
+                <div className="antialiased font-sans" style={{color: theme.text}}>
+                    {errorMsg && <div className="fixed top-20 left-0 right-0 flex justify-center z-50 pointer-events-none"><div className="bg-red-50 text-red-500 text-xs px-4 py-2 rounded-full shadow-sm">{errorMsg}</div></div>}
+                    {currentView === 'home' && renderHome()}
+                    {currentView === 'profile' && renderProfile()}
+                    {currentView === 'settings' && renderSettings()}
+                    {currentView === 'detail' && renderDetail()}
+                    <InputDialog />
+                    <ConfirmDialog />
+
+                    {/* 编辑/发布弹窗 */}
+                    {isModalOpen && (
+                        <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center sm:p-4">
+                            <div className="absolute inset-0 backdrop-blur-sm transition-opacity" style={{backgroundColor: `${theme.text}40`}} onClick={closeEditModal}></div>
+                            <div className="relative w-full max-w-lg sm:rounded-3xl rounded-t-3xl shadow-2xl flex flex-col sm:h-auto animate-slide-up overflow-hidden" 
+                                style={{ maxHeight: '85vh', height: 'auto', minHeight: '40vh', paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom))', backgroundColor: theme.bg, borderTopLeftRadius: '2rem', borderTopRightRadius: '2rem' }}>
+                                <div className="p-5 flex flex-col h-full">
+                                    <div className="flex justify-between items-center mb-4 flex-shrink-0">
+                                        <div className="flex items-center gap-2">
+                                            <button onClick={closeEditModal} className="p-2 -ml-2" style={{color: theme.sub}}><X size={24}/></button>
+                                            {editingId && (
+                                                <button onClick={() => {
+                                                    playClick();
+                                                    setConfirmConfig({
+                                                        message: '确定要删除这条笔记吗？',
+                                                        onConfirm: () => {
+                                                            setPosts(prev => prev.filter(p => p.id !== editingId));
+                                                            if (selectedPost && selectedPost.id === editingId) {
+                                                                setSelectedPost(null);
+                                                                setCurrentView('home');
+                                                            }
+                                                            closeEditModal();
+                                                        }
+                                                    });
+                                                }} className="p-2" style={{color: theme.sub}}><Trash2 size={20}/></button>
+                                            )}
+                                        </div>
+                                        <span className="text-sm font-semibold" style={{color: theme.text}}>{editingId ? '修改笔记' : '新笔记'}</span>
+                                        <button onClick={handleSubmitPost} disabled={!newPostText.trim() && newPostImages.length === 0} className="px-4 py-1.5 rounded-full text-sm font-medium"
+                                            style={{backgroundColor: (!newPostText.trim() && newPostImages.length === 0) ? theme.border : theme.accent, color: theme.bg}}>发布</button>
+                                    </div>
+                                    <div className="flex-1 overflow-y-auto custom-scrollbar hide-scrollbar" style={hideScrollStyle}>
+                                        <div className="flex gap-3 overflow-x-auto pb-4 hide-scrollbar" style={hideScrollStyle}>
+                                            {MOODS.map(m => (
+                                                <button key={m} onClick={() => { playClick(); setNewPostMood(m); }} 
+                                                    className="w-10 h-10 rounded-full flex-shrink-0 flex items-center justify-center text-xl transition-all"
+                                                    style={{backgroundColor: newPostMood === m ? theme.accent : theme.input, opacity: newPostMood === m ? 1 : 0.7}}>
+                                                    {m}
+                                                </button>
+                                            ))}
+                                        </div>
+                                        <div className="flex gap-2 overflow-x-auto pb-4 hide-scrollbar" style={hideScrollStyle}>
+                                             {folders.map(f => (
+                                                <button key={f.id} onClick={() => { playClick(); setNewPostFolderId(f.id); }}
+                                                    className="px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap transition-colors flex items-center gap-1"
+                                                    style={{
+                                                        backgroundColor: newPostFolderId === f.id ? theme.accent : theme.input,
+                                                        color: newPostFolderId === f.id ? theme.bg : theme.sub
+                                                    }}>
+                                                    <Folder size={12}/> {f.name}
+                                                </button>
+                                             ))}
+                                             <button onClick={() => { playClick(); setDialogConfig({type: 'folder', title: '新建文件夹'}); }}
+                                                className="w-6 h-6 rounded-full flex items-center justify-center"
+                                                style={{backgroundColor: theme.input, color: theme.sub}}>
+                                                <Plus size={14}/>
+                                            </button>
+                                        </div>
+                                        {newPostImages.length > 0 && (
+                                            <div className="flex gap-3 overflow-x-auto pb-2 mb-2 hide-scrollbar snap-x" style={hideScrollStyle}>
+                                                {newPostImages.map((img, idx) => (
+                                                    <div key={idx} className="relative flex-shrink-0 w-40 h-40 rounded-xl overflow-hidden group snap-center">
+                                                        <img src={img} className="w-full h-full object-cover" />
+                                                        <button onClick={() => removeImage(idx)} className="absolute top-1 right-1 bg-black/50 text-white p-1 rounded-full"><X size={12}/></button>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        )}
+                                        <textarea 
+                                            placeholder="记录此刻想法...使用#标签 可以分类哦" 
+                                            className="w-full bg-transparent resize-none outline-none text-[16px] leading-relaxed min-h-[150px] hide-scrollbar"
+                                            style={{color: theme.text, ...hideScrollStyle}} 
+                                            value={newPostText} 
+                                            onChange={(e) => setNewPostText(e.target.value)} 
+                                            onKeyDown={(e) => {
+                                                if (e.key === 'Enter') playClick();
+                                                else playClick();
+                                            }}
+                                        />
+                                    </div>
+                                    <div className="pt-3 border-t" style={{borderColor: theme.border}}>
+                                        <input type="file" multiple ref={fileInputRef} accept="image/*" className="hidden" onChange={handleImageUpload} />
+                                        <button onClick={() => fileInputRef.current?.click()} className="p-3 rounded-2xl flex items-center gap-2"
+                                            style={{backgroundColor: theme.input, color: theme.sub}}><ImageIcon size={20}/><span className="text-sm">添加图片</span></button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        const root = createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
